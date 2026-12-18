@@ -8,8 +8,13 @@ import (
 )
 
 const (
-	apiKeyMetadata        = 3
-	apiKeyFindCoordinator = 10
+	apiKeyProduce          = 0
+	apiKeyFetch            = 1
+	apiKeyMetadata         = 3
+	apiKeyFindCoordinator  = 10
+	apiKeyDescribeCluster  = 60
+	apiKeyShareFetch       = 78
+	apiKeyShareAcknowledge = 79
 
 	brokersKeyName = "brokers"
 	hostKeyName    = "host"
@@ -18,11 +23,31 @@ const (
 
 	coordinatorKeyName  = "coordinator"
 	coordinatorsKeyName = "coordinators"
+
+	responseTaggedFieldsKeyName = "response_tagged_fields"
+
+	// NodeEndpoints (KIP-951, https://cwiki.apache.org/confluence/display/KAFKA/KIP-951) is tag 0 of the response
+	// tagged fields in both Produce and Fetch
+	nodeEndpointsTag = 0
 )
+
+// Protocol documentation links are versioned because the redirect from https://kafka.apache.org/protocol does not
+// preserve page anchors. Messages that exist in Kafka 3.7 link to the 3.7 page, which only documents versions up to
+// 3.7. Newer messages link to the 4.4 page. When adding newer versions, also check https://kafka.apache.org/protocol
+// for the current page and anchors.
 
 var (
 	metadataResponseSchemaVersions        = createMetadataResponseSchemaVersions()
 	findCoordinatorResponseSchemaVersions = createFindCoordinatorResponseSchemaVersions()
+	describeClusterResponseSchemaVersions = createDescribeClusterResponseSchemaVersions()
+
+	nodeEndpointsSchema = NewSchema("node_endpoints", &CompactArray{Name: brokersKeyName, Ty: createNodeEndpointSchema()})
+
+	// versions carrying NodeEndpoints, other versions are passed through unmodified
+	produceResponseSchemaVersions          = createProduceResponseSchemaVersions()
+	fetchResponseSchemaVersions            = createFetchResponseSchemaVersions()
+	shareFetchResponseSchemaVersions       = createShareFetchResponseSchemaVersions()
+	shareAcknowledgeResponseSchemaVersions = createShareAcknowledgeResponseSchemaVersions()
 )
 
 func createMetadataResponseSchemaVersions() []Schema {
@@ -325,6 +350,245 @@ func createFindCoordinatorResponseSchemaVersions() []Schema {
 	return []Schema{findCoordinatorResponseV0, findCoordinatorResponseV1, findCoordinatorResponseV2, findCoordinatorResponseV3, findCoordinatorResponseV4, findCoordinatorResponseV5, findCoordinatorResponseV6}
 }
 
+// https://kafka.apache.org/37/design/protocol/#The_Messages_DescribeCluster
+func createDescribeClusterResponseSchemaVersions() []Schema {
+	describeClusterBrokerV0 := NewSchema("describe_cluster_broker_v0",
+		&Mfield{Name: nodeKeyName, Ty: TypeInt32},
+		&Mfield{Name: hostKeyName, Ty: TypeCompactStr},
+		&Mfield{Name: portKeyName, Ty: TypeInt32},
+		&Mfield{Name: "rack", Ty: TypeCompactNullableStr},
+		&SchemaTaggedFields{Name: "broker_tagged_fields"},
+	)
+
+	describeClusterResponseV0 := NewSchema("describe_cluster_response_v0",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "cluster_id", Ty: TypeCompactStr},
+		&Mfield{Name: "controller_id", Ty: TypeInt32},
+		&CompactArray{Name: brokersKeyName, Ty: describeClusterBrokerV0},
+		&Mfield{Name: "cluster_authorized_operations", Ty: TypeInt32},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	describeClusterResponseV1 := NewSchema("describe_cluster_response_v1",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "endpoint_type", Ty: TypeInt8},
+		&Mfield{Name: "cluster_id", Ty: TypeCompactStr},
+		&Mfield{Name: "controller_id", Ty: TypeInt32},
+		&CompactArray{Name: brokersKeyName, Ty: describeClusterBrokerV0},
+		&Mfield{Name: "cluster_authorized_operations", Ty: TypeInt32},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	describeClusterBrokerV2 := NewSchema("describe_cluster_broker_v2",
+		&Mfield{Name: nodeKeyName, Ty: TypeInt32},
+		&Mfield{Name: hostKeyName, Ty: TypeCompactStr},
+		&Mfield{Name: portKeyName, Ty: TypeInt32},
+		&Mfield{Name: "rack", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "is_fenced", Ty: TypeBool},
+		&SchemaTaggedFields{Name: "broker_tagged_fields"},
+	)
+
+	describeClusterResponseV2 := NewSchema("describe_cluster_response_v2",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "endpoint_type", Ty: TypeInt8},
+		&Mfield{Name: "cluster_id", Ty: TypeCompactStr},
+		&Mfield{Name: "controller_id", Ty: TypeInt32},
+		&CompactArray{Name: brokersKeyName, Ty: describeClusterBrokerV2},
+		&Mfield{Name: "cluster_authorized_operations", Ty: TypeInt32},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	return []Schema{describeClusterResponseV0, describeClusterResponseV1, describeClusterResponseV2}
+}
+
+// https://kafka.apache.org/37/design/protocol/#The_Messages_Produce
+func createProduceResponseSchemaVersions() map[int16]Schema {
+	recordErrorV10 := NewSchema("produce_record_error_v10",
+		&Mfield{Name: "batch_index", Ty: TypeInt32},
+		&Mfield{Name: "batch_index_error_message", Ty: TypeCompactNullableStr},
+		&SchemaTaggedFields{Name: "record_error_tagged_fields"},
+	)
+
+	partitionResponseV10 := NewSchema("produce_partition_response_v10",
+		&Mfield{Name: "index", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "base_offset", Ty: TypeInt64},
+		&Mfield{Name: "log_append_time_ms", Ty: TypeInt64},
+		&Mfield{Name: "log_start_offset", Ty: TypeInt64},
+		&CompactArray{Name: "record_errors", Ty: recordErrorV10},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&SchemaTaggedFields{Name: "partition_response_tagged_fields"},
+	)
+
+	produceResponse := func(version string, topicKey Field) Schema {
+		topicResponse := NewSchema("produce_topic_response_"+version,
+			topicKey,
+			&CompactArray{Name: "partition_responses", Ty: partitionResponseV10},
+			&SchemaTaggedFields{Name: "topic_response_tagged_fields"},
+		)
+		return NewSchema("produce_response_"+version,
+			&CompactArray{Name: "responses", Ty: topicResponse},
+			&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+			&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+		)
+	}
+
+	produceResponseV10 := produceResponse("v10", &Mfield{Name: "name", Ty: TypeCompactStr})
+	produceResponseV13 := produceResponse("v13", &Mfield{Name: "topic_id", Ty: TypeUuid})
+
+	return map[int16]Schema{10: produceResponseV10, 11: produceResponseV10, 12: produceResponseV10, 13: produceResponseV13}
+}
+
+// https://kafka.apache.org/37/design/protocol/#The_Messages_Fetch
+func createFetchResponseSchemaVersions() map[int16]Schema {
+	abortedTransactionV16 := NewSchema("fetch_aborted_transaction_v16",
+		&Mfield{Name: "producer_id", Ty: TypeInt64},
+		&Mfield{Name: "first_offset", Ty: TypeInt64},
+		&SchemaTaggedFields{Name: "aborted_transaction_tagged_fields"},
+	)
+
+	partitionV16 := NewSchema("fetch_partition_v16",
+		&Mfield{Name: "partition_index", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "high_watermark", Ty: TypeInt64},
+		&Mfield{Name: "last_stable_offset", Ty: TypeInt64},
+		&Mfield{Name: "log_start_offset", Ty: TypeInt64},
+		&CompactNullableArray{Name: "aborted_transactions", Ty: abortedTransactionV16},
+		&Mfield{Name: "preferred_read_replica", Ty: TypeInt32},
+		&Mfield{Name: "records", Ty: TypeCompactNullableBytes},
+		&SchemaTaggedFields{Name: "partition_tagged_fields"},
+	)
+
+	topicV16 := NewSchema("fetch_topic_v16",
+		&Mfield{Name: "topic_id", Ty: TypeUuid},
+		&CompactArray{Name: "partitions", Ty: partitionV16},
+		&SchemaTaggedFields{Name: "topic_tagged_fields"},
+	)
+
+	fetchResponseV16 := NewSchema("fetch_response_v16",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "session_id", Ty: TypeInt32},
+		&CompactArray{Name: "responses", Ty: topicV16},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	return map[int16]Schema{16: fetchResponseV16, 17: fetchResponseV16, 18: fetchResponseV16}
+}
+
+// KIP-951 NodeEndpoints element, arrays of it are named brokers so that modifyMetadataResponse can be applied
+func createNodeEndpointSchema() Schema {
+	return NewSchema("node_endpoint",
+		&Mfield{Name: nodeKeyName, Ty: TypeInt32},
+		&Mfield{Name: hostKeyName, Ty: TypeCompactStr},
+		&Mfield{Name: portKeyName, Ty: TypeInt32},
+		&Mfield{Name: "rack", Ty: TypeCompactNullableStr},
+		&SchemaTaggedFields{Name: "node_endpoint_tagged_fields"},
+	)
+}
+
+func createShareLeaderSchema() Schema {
+	return NewSchema("share_leader",
+		&Mfield{Name: "leader_id", Ty: TypeInt32},
+		&Mfield{Name: "leader_epoch", Ty: TypeInt32},
+		&SchemaTaggedFields{Name: "current_leader_tagged_fields"},
+	)
+}
+
+// https://kafka.apache.org/44/design/protocol/#The_Messages_ShareFetch, the layout is the same for versions 1 and 2,
+// version 0 has no acquisition_lock_timeout_ms
+func createShareFetchResponseSchemaVersions() map[int16]Schema {
+	acquiredRecordsV1 := NewSchema("share_fetch_acquired_records_v1",
+		&Mfield{Name: "first_offset", Ty: TypeInt64},
+		&Mfield{Name: "last_offset", Ty: TypeInt64},
+		&Mfield{Name: "delivery_count", Ty: TypeInt16},
+		&SchemaTaggedFields{Name: "acquired_records_tagged_fields"},
+	)
+
+	partitionV1 := NewSchema("share_fetch_partition_v1",
+		&Mfield{Name: "partition_index", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "acknowledge_error_code", Ty: TypeInt16},
+		&Mfield{Name: "acknowledge_error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "current_leader", Ty: createShareLeaderSchema()},
+		&Mfield{Name: "records", Ty: TypeCompactNullableBytes},
+		&CompactArray{Name: "acquired_records", Ty: acquiredRecordsV1},
+		&SchemaTaggedFields{Name: "partition_tagged_fields"},
+	)
+
+	topicV1 := NewSchema("share_fetch_topic_v1",
+		&Mfield{Name: "topic_id", Ty: TypeUuid},
+		&CompactArray{Name: "partitions", Ty: partitionV1},
+		&SchemaTaggedFields{Name: "topic_tagged_fields"},
+	)
+
+	shareFetchResponseV0 := NewSchema("share_fetch_response_v0",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&CompactArray{Name: "responses", Ty: topicV1},
+		&CompactArray{Name: brokersKeyName, Ty: createNodeEndpointSchema()},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	shareFetchResponseV1 := NewSchema("share_fetch_response_v1",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "acquisition_lock_timeout_ms", Ty: TypeInt32},
+		&CompactArray{Name: "responses", Ty: topicV1},
+		&CompactArray{Name: brokersKeyName, Ty: createNodeEndpointSchema()},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	return map[int16]Schema{0: shareFetchResponseV0, 1: shareFetchResponseV1, 2: shareFetchResponseV1}
+}
+
+// https://kafka.apache.org/44/design/protocol/#The_Messages_ShareAcknowledge, versions 0 and 1 have the same layout
+func createShareAcknowledgeResponseSchemaVersions() map[int16]Schema {
+	partitionV1 := NewSchema("share_acknowledge_partition_v1",
+		&Mfield{Name: "partition_index", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "current_leader", Ty: createShareLeaderSchema()},
+		&SchemaTaggedFields{Name: "partition_tagged_fields"},
+	)
+
+	topicV1 := NewSchema("share_acknowledge_topic_v1",
+		&Mfield{Name: "topic_id", Ty: TypeUuid},
+		&CompactArray{Name: "partitions", Ty: partitionV1},
+		&SchemaTaggedFields{Name: "topic_tagged_fields"},
+	)
+
+	shareAcknowledgeResponseV1 := NewSchema("share_acknowledge_response_v1",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&CompactArray{Name: "responses", Ty: topicV1},
+		&CompactArray{Name: brokersKeyName, Ty: createNodeEndpointSchema()},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	shareAcknowledgeResponseV2 := NewSchema("share_acknowledge_response_v2",
+		&Mfield{Name: "throttle_time_ms", Ty: TypeInt32},
+		&Mfield{Name: "error_code", Ty: TypeInt16},
+		&Mfield{Name: "error_message", Ty: TypeCompactNullableStr},
+		&Mfield{Name: "acquisition_lock_timeout_ms", Ty: TypeInt32},
+		&CompactArray{Name: "responses", Ty: topicV1},
+		&CompactArray{Name: brokersKeyName, Ty: createNodeEndpointSchema()},
+		&SchemaTaggedFields{Name: responseTaggedFieldsKeyName},
+	)
+
+	return map[int16]Schema{0: shareAcknowledgeResponseV1, 1: shareAcknowledgeResponseV1, 2: shareAcknowledgeResponseV2}
+}
+
 func modifyMetadataResponse(decodedStruct *Struct, fn config.NetAddressMappingFunc) error {
 	if decodedStruct == nil {
 		return errors.New("decoded struct must not be nil")
@@ -465,8 +729,90 @@ func (f *responseModifier) Apply(resp []byte) ([]byte, error) {
 	return EncodeSchema(decodedStruct, f.schema)
 }
 
+// nodeEndpointsResponseModifier rewrites the NodeEndpoints tagged field of Produce and Fetch responses
+type nodeEndpointsResponseModifier struct {
+	schema                Schema
+	netAddressMappingFunc config.NetAddressMappingFunc
+}
+
+func (f *nodeEndpointsResponseModifier) Apply(resp []byte) ([]byte, error) {
+	decodedStruct, err := DecodeSchema(resp, f.schema)
+	if err != nil {
+		return nil, err
+	}
+	taggedFields, ok := decodedStruct.Get(responseTaggedFieldsKeyName).([]rawTaggedField)
+	if !ok {
+		return nil, errors.New("response tagged fields not found")
+	}
+	for i := range taggedFields {
+		if taggedFields[i].tag != nodeEndpointsTag {
+			continue
+		}
+		nodeEndpoints, err := DecodeSchema(taggedFields[i].data, nodeEndpointsSchema)
+		if err != nil {
+			return nil, err
+		}
+		if err = modifyMetadataResponse(nodeEndpoints, f.netAddressMappingFunc); err != nil {
+			return nil, err
+		}
+		taggedFields[i].data, err = EncodeSchema(nodeEndpoints, nodeEndpointsSchema)
+		if err != nil {
+			return nil, err
+		}
+		return EncodeSchema(decodedStruct, f.schema)
+	}
+	// brokers send NodeEndpoints only on leadership errors
+	return resp, nil
+}
+
+// shareResponseModifier rewrites NodeEndpoints of ShareFetch and ShareAcknowledge responses, where it is a regular field
+type shareResponseModifier struct {
+	schema                Schema
+	netAddressMappingFunc config.NetAddressMappingFunc
+}
+
+func (f *shareResponseModifier) Apply(resp []byte) ([]byte, error) {
+	decodedStruct, err := DecodeSchema(resp, f.schema)
+	if err != nil {
+		return nil, err
+	}
+	if nodeEndpoints, ok := decodedStruct.Get(brokersKeyName).([]interface{}); ok && len(nodeEndpoints) == 0 {
+		return resp, nil
+	}
+	if err = modifyMetadataResponse(decodedStruct, f.netAddressMappingFunc); err != nil {
+		return nil, err
+	}
+	return EncodeSchema(decodedStruct, f.schema)
+}
+
 func GetResponseModifier(apiKey int16, apiVersion int16, addressMappingFunc config.NetAddressMappingFunc) (ResponseModifier, error) {
 	switch apiKey {
+	case apiKeyProduce:
+		if schema, ok := produceResponseSchemaVersions[apiVersion]; ok {
+			return &nodeEndpointsResponseModifier{schema: schema, netAddressMappingFunc: addressMappingFunc}, nil
+		}
+		return nil, nil
+	case apiKeyFetch:
+		if schema, ok := fetchResponseSchemaVersions[apiVersion]; ok {
+			return &nodeEndpointsResponseModifier{schema: schema, netAddressMappingFunc: addressMappingFunc}, nil
+		}
+		return nil, nil
+	case apiKeyShareFetch:
+		if schema, ok := shareFetchResponseSchemaVersions[apiVersion]; ok {
+			return &shareResponseModifier{schema: schema, netAddressMappingFunc: addressMappingFunc}, nil
+		}
+		return nil, nil
+	case apiKeyShareAcknowledge:
+		if schema, ok := shareAcknowledgeResponseSchemaVersions[apiVersion]; ok {
+			return &shareResponseModifier{schema: schema, netAddressMappingFunc: addressMappingFunc}, nil
+		}
+		return nil, nil
+	case apiKeyDescribeCluster:
+		// unlike Metadata, unknown versions are passed through so that newer clients keep working
+		if int(apiVersion) >= len(describeClusterResponseSchemaVersions) {
+			return nil, nil
+		}
+		return newResponseModifier(apiKey, apiVersion, addressMappingFunc, describeClusterResponseSchemaVersions, modifyMetadataResponse)
 	case apiKeyMetadata:
 		return newResponseModifier(apiKey, apiVersion, addressMappingFunc, metadataResponseSchemaVersions, modifyMetadataResponse)
 	case apiKeyFindCoordinator:

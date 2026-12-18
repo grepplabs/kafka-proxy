@@ -24,6 +24,7 @@ type packetDecoder interface {
 	getStringArray() ([]string, error)
 
 	getVarintBytes() ([]byte, error)
+	getRawBytes(length int) ([]byte, error)
 
 	getCompactBytes() ([]byte, error)
 	getCompactString() (string, error)

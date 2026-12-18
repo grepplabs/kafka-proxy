@@ -10,14 +10,17 @@ import (
 )
 
 var (
-	TypeBool               = &Bool{}
-	TypeInt16              = &Int16{}
-	TypeInt32              = &Int32{}
-	TypeStr                = &Str{}
-	TypeNullableStr        = &NullableStr{}
-	TypeCompactStr         = &CompactStr{}
-	TypeCompactNullableStr = &CompactNullableStr{}
-	TypeUuid               = &Uuid{}
+	TypeBool                 = &Bool{}
+	TypeInt8                 = &Int8{}
+	TypeInt16                = &Int16{}
+	TypeInt32                = &Int32{}
+	TypeInt64                = &Int64{}
+	TypeStr                  = &Str{}
+	TypeNullableStr          = &NullableStr{}
+	TypeCompactStr           = &CompactStr{}
+	TypeCompactNullableStr   = &CompactNullableStr{}
+	TypeUuid                 = &Uuid{}
+	TypeCompactNullableBytes = &CompactNullableBytes{}
 )
 
 type EncoderDecoder interface {
@@ -103,6 +106,38 @@ func (f *Bool) GetName() string {
 	return "bool"
 }
 
+// Documentation links are versioned, see the note in responses.go
+
+// Field int8
+// https://kafka.apache.org/37/design/protocol/#protocol-primitive-types
+
+type Int8 struct{}
+
+func (f *Int8) decode(pd packetDecoder) (interface{}, error) {
+	return pd.getInt8()
+}
+
+func (f *Int8) encode(pe packetEncoder, value interface{}) error {
+	in, ok := value.(int8)
+	if !ok {
+		return SchemaEncodingError{fmt.Sprintf("value %T not a int8", value)}
+	}
+	pe.putInt8(in)
+	return nil
+}
+
+func (f *Int8) GetFields() []boundField {
+	return nil
+}
+
+func (f *Int8) GetFieldsByName() map[string]*boundField {
+	return nil
+}
+
+func (f *Int8) GetName() string {
+	return "int8"
+}
+
 // Field int16
 
 type Int16 struct{}
@@ -158,6 +193,36 @@ func (f *Int32) GetFieldsByName() map[string]*boundField {
 
 func (f *Int32) GetName() string {
 	return "int32"
+}
+
+// Field int64
+// https://kafka.apache.org/37/design/protocol/#protocol-primitive-types
+
+type Int64 struct{}
+
+func (f *Int64) decode(pd packetDecoder) (interface{}, error) {
+	return pd.getInt64()
+}
+
+func (f *Int64) encode(pe packetEncoder, value interface{}) error {
+	in, ok := value.(int64)
+	if !ok {
+		return SchemaEncodingError{fmt.Sprintf("value %T not a int64", value)}
+	}
+	pe.putInt64(in)
+	return nil
+}
+
+func (f *Int64) GetFields() []boundField {
+	return nil
+}
+
+func (f *Int64) GetFieldsByName() map[string]*boundField {
+	return nil
+}
+
+func (f *Int64) GetName() string {
+	return "int64"
 }
 
 // Field string
@@ -313,6 +378,46 @@ func (f *Uuid) GetFieldsByName() map[string]*boundField {
 
 func (f *Uuid) GetName() string {
 	return "uuid"
+}
+
+// Field compact nullable bytes, also used for record sets (COMPACT_RECORDS)
+// https://kafka.apache.org/37/design/protocol/#protocol-primitive-types
+
+type CompactNullableBytes struct{}
+
+func (f *CompactNullableBytes) decode(pd packetDecoder) (interface{}, error) {
+	// the wire format of the length is the same as for compact nullable arrays
+	n, err := pd.getCompactNullableArrayLength()
+	if err != nil || n < 0 {
+		return []byte(nil), err
+	}
+	return pd.getRawBytes(n)
+}
+
+func (f *CompactNullableBytes) encode(pe packetEncoder, value interface{}) error {
+	in, ok := value.([]byte)
+	if !ok {
+		return SchemaEncodingError{fmt.Sprintf("value %T not a []byte", value)}
+	}
+	if in == nil {
+		pe.putVarint(0)
+		return nil
+	}
+	// putCompactBytes is limited to MaxInt16, record sets are larger
+	pe.putVarint(int64(len(in) + 1))
+	return pe.putRawBytes(in)
+}
+
+func (f *CompactNullableBytes) GetFields() []boundField {
+	return nil
+}
+
+func (f *CompactNullableBytes) GetFieldsByName() map[string]*boundField {
+	return nil
+}
+
+func (f *CompactNullableBytes) GetName() string {
+	return "compactnullablebytes"
 }
 
 // Arrays helper
@@ -512,6 +617,11 @@ func (f *CompactNullableArray) encode(pe packetEncoder, value interface{}) error
 
 func (f *CompactNullableArray) GetName() string {
 	return f.Name
+}
+
+func (f *CompactNullableArray) GetSchema() Schema {
+	s, _ := f.Ty.(Schema)
+	return s
 }
 
 type Struct struct {

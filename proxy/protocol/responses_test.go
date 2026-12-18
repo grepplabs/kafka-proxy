@@ -3138,6 +3138,1312 @@ func TestFindCoordinatorResponse(t *testing.T) {
 	}
 }
 
+func concat(parts ...[]byte) []byte {
+	var res []byte
+	for _, p := range parts {
+		res = append(res, p...)
+	}
+	return res
+}
+
+// NodeEndpoints (KIP-951) of a single broker, node_id 1 localhost:51
+var nodeEndpointsLocalhost = []byte{
+	// node_endpoints
+	0x02,
+	// node_endpoints[0]
+	0x00, 0x00, 0x00, 0x01, // node_id 1
+	0x0a, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', // host
+	0x00, 0x00, 0x00, 0x33, // port 51
+	0x00, // rack null
+	0x00, // tagged fields
+}
+
+// the NodeEndpoints are tag 0 in the tagged fields of the response
+func taggedNodeEndpoints(nodeEndpoints []byte) []byte {
+	return concat([]byte{
+		0x01,                     // 1 tagged field
+		0x00,                     // tag 0
+		byte(len(nodeEndpoints)), // size
+	}, nodeEndpoints)
+}
+
+func testNodeEndpointsResponse(t *testing.T, apiKey, apiVersion int16, input []byte, expectedInput, expectedModified []string) {
+	a := assert.New(t)
+
+	modifier, err := GetResponseModifier(apiKey, apiVersion, testResponseModifier)
+	a.Nil(err)
+	schema := modifier.(*nodeEndpointsResponseModifier).schema
+
+	traverse := func(buf []byte) []string {
+		s, err := DecodeSchema(buf, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := EncodeSchema(s, schema)
+		a.Nil(err)
+		a.Equal(buf, encoded)
+
+		dc := newDecodeCheck()
+		if err = dc.Traverse(s); err != nil {
+			t.Fatal(err)
+		}
+		for _, taggedField := range s.Get(responseTaggedFieldsKeyName).([]rawTaggedField) {
+			nodeEndpoints, err := DecodeSchema(taggedField.data, nodeEndpointsSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = dc.Traverse(nodeEndpoints); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dc.AttrValues()
+	}
+	a.Equal(expectedInput, traverse(input))
+
+	resp, err := modifier.Apply(input)
+	a.Nil(err)
+	a.Equal(expectedModified, traverse(resp))
+}
+
+func testBrokersResponse(t *testing.T, apiKey, apiVersion int16, schema Schema, input []byte, expectedInput, expectedModified []string) {
+	a := assert.New(t)
+
+	s, err := DecodeSchema(input, schema)
+	a.Nil(err)
+	dc := newDecodeCheck()
+	if err = dc.Traverse(s); err != nil {
+		t.Fatal(err)
+	}
+	a.Equal(expectedInput, dc.AttrValues())
+	resp, err := EncodeSchema(s, schema)
+	a.Nil(err)
+	a.Equal(input, resp)
+
+	modifier, err := GetResponseModifier(apiKey, apiVersion, testResponseModifier)
+	a.Nil(err)
+	resp, err = modifier.Apply(resp)
+	a.Nil(err)
+	s, err = DecodeSchema(resp, schema)
+	a.Nil(err)
+	dc = newDecodeCheck()
+	if err = dc.Traverse(s); err != nil {
+		t.Fatal(err)
+	}
+	a.Equal(expectedModified, dc.AttrValues())
+}
+
+func TestProduceResponseNodeEndpoints(t *testing.T) {
+	payload := concat([]byte{
+		// responses
+		0x02,
+		// responses[0]
+		0x04, 'f', 'o', 'o', // name
+		// partition_responses
+		0x02,
+		// partition_responses[0]
+		0x00, 0x00, 0x00, 0x00, // index 0
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // base_offset -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_append_time_ms -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_start_offset -1
+		0x01, // record_errors empty
+		0x00, // error_message null
+		// partition tagged fields
+		0x01,       // 1 tagged field
+		0x00, 0x09, // tag 0, current_leader of 9 bytes
+		0x00, 0x00, 0x00, 0x01, // leader_id 1
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // current_leader tagged fields
+		// topic tagged fields
+		0x00,
+		// throttle_time_ms
+		0x00, 0x00, 0x00, 0x00,
+	}, taggedNodeEndpoints(nodeEndpointsLocalhost))
+
+	expectedInput := []string{
+		"[responses]",
+		"responses struct",
+		"name string foo",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 6",
+		"base_offset int64 -1",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 -1",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"partition_response_tagged_fields tag 0 value 0x000000010000000000",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x02000000010a6c6f63616c686f7374000000330000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	expectedModified := []string{
+		"[responses]",
+		"responses struct",
+		"name string foo",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 6",
+		"base_offset int64 -1",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 -1",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"partition_response_tagged_fields tag 0 value 0x000000010000000000",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x0200000001086d79686f737431000084d10000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{10, 11, 12} {
+		testNodeEndpointsResponse(t, apiKeyProduce, apiVersion, payload, expectedInput, expectedModified)
+	}
+}
+
+// version 13 identifies the topic by id instead of by name
+func TestProduceResponseV13NodeEndpoints(t *testing.T) {
+	payload := concat([]byte{
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partition_responses
+		0x02,
+		// partition_responses[0]
+		0x00, 0x00, 0x00, 0x00, // index 0
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // base_offset -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_append_time_ms -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_start_offset -1
+		0x01, // record_errors empty
+		0x00, // error_message null
+		0x00, // partition tagged fields
+		0x00, // topic tagged fields
+		// throttle_time_ms
+		0x00, 0x00, 0x00, 0x00,
+	}, taggedNodeEndpoints(nodeEndpointsLocalhost))
+
+	expectedInput := []string{
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 6",
+		"base_offset int64 -1",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 -1",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x02000000010a6c6f63616c686f7374000000330000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	expectedModified := []string{
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 6",
+		"base_offset int64 -1",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 -1",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x0200000001086d79686f737431000084d10000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	testNodeEndpointsResponse(t, apiKeyProduce, 13, payload, expectedInput, expectedModified)
+}
+
+func TestProduceResponseWithoutNodeEndpoints(t *testing.T) {
+	payload := []byte{
+		// responses
+		0x02,
+		// responses[0]
+		0x04, 'f', 'o', 'o', // name
+		// partition_responses
+		0x02,
+		// partition_responses[0]
+		0x00, 0x00, 0x00, 0x00, // index 0
+		0x00, 0x00, // error_code 0
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, // base_offset 7
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_append_time_ms -1
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // log_start_offset 0
+		0x01, // record_errors empty
+		0x00, // error_message null
+		0x00, // partition tagged fields
+		0x00, // topic tagged fields
+		// throttle_time_ms
+		0x00, 0x00, 0x00, 0x00,
+		// response tagged fields
+		0x00,
+	}
+
+	expectedInput := []string{
+		"[responses]",
+		"responses struct",
+		"name string foo",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 0",
+		"base_offset int64 7",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 0",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"[responses]",
+		"responses struct",
+		"name string foo",
+		"[partition_responses]",
+		"partition_responses struct",
+		"index int32 0",
+		"error_code int16 0",
+		"base_offset int64 7",
+		"log_append_time_ms int64 -1",
+		"log_start_offset int64 0",
+		"[record_errors]",
+		"error_message *string <nil>",
+		"[partition_response_tagged_fields]",
+		"[topic_response_tagged_fields]",
+		"throttle_time_ms int32 0",
+		"[response_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{10, 11, 12} {
+		testNodeEndpointsResponse(t, apiKeyProduce, apiVersion, payload, expectedInput, expectedModified)
+	}
+}
+
+func TestFetchResponseNodeEndpoints(t *testing.T) {
+	payload := concat([]byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00, 0x00, 0x00, 0x00, // session_id 0
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partitions
+		0x02,
+		// partitions[0]
+		0x00, 0x00, 0x00, 0x00, // partition_index 0
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // high_watermark -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // last_stable_offset -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_start_offset -1
+		0x00,                   // aborted_transactions null
+		0xff, 0xff, 0xff, 0xff, // preferred_read_replica -1
+		0x01, // records empty
+		// partition tagged fields
+		0x01,       // 1 tagged field
+		0x01, 0x09, // tag 1, current_leader of 9 bytes
+		0x00, 0x00, 0x00, 0x01, // leader_id 1
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // current_leader tagged fields
+		// topic tagged fields
+		0x00,
+	}, taggedNodeEndpoints(nodeEndpointsLocalhost))
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"session_id int32 0",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"high_watermark int64 -1",
+		"last_stable_offset int64 -1",
+		"log_start_offset int64 -1",
+		"aborted_transactions nil",
+		"preferred_read_replica int32 -1",
+		"records bytes 0",
+		"[partition_tagged_fields]",
+		"partition_tagged_fields tag 1 value 0x000000010000000000",
+		"[topic_tagged_fields]",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x02000000010a6c6f63616c686f7374000000330000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"session_id int32 0",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"high_watermark int64 -1",
+		"last_stable_offset int64 -1",
+		"log_start_offset int64 -1",
+		"aborted_transactions nil",
+		"preferred_read_replica int32 -1",
+		"records bytes 0",
+		"[partition_tagged_fields]",
+		"partition_tagged_fields tag 1 value 0x000000010000000000",
+		"[topic_tagged_fields]",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x0200000001086d79686f737431000084d10000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{16, 17, 18} {
+		testNodeEndpointsResponse(t, apiKeyFetch, apiVersion, payload, expectedInput, expectedModified)
+	}
+}
+
+func TestFetchResponseNodeEndpointsWithRecords(t *testing.T) {
+	payload := concat([]byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00, 0x00, 0x00, 0x00, // session_id 0
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partitions
+		0x03,
+		// partitions[0]
+		0x00, 0x00, 0x00, 0x00, // partition_index 0
+		0x00, 0x00, // error_code 0
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // high_watermark 2
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // last_stable_offset 2
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // log_start_offset 0
+		// aborted_transactions
+		0x02,
+		// aborted_transactions[0]
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xe8, // producer_id 1000
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2a, // first_offset 42
+		0x00,                   // tagged fields
+		0xff, 0xff, 0xff, 0xff, // preferred_read_replica -1
+		0x08, 'r', 'e', 'c', 'o', 'r', 'd', 's', // records
+		0x00, // partition tagged fields
+		// partitions[1]
+		0x00, 0x00, 0x00, 0x01, // partition_index 1
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // high_watermark -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // last_stable_offset -1
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // log_start_offset -1
+		0x00,                   // aborted_transactions null
+		0xff, 0xff, 0xff, 0xff, // preferred_read_replica -1
+		0x00, // records null
+		// partition tagged fields
+		0x01,       // 1 tagged field
+		0x01, 0x09, // tag 1, current_leader of 9 bytes
+		0x00, 0x00, 0x00, 0x02, // leader_id 2
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // current_leader tagged fields
+		// topic tagged fields
+		0x00,
+	}, taggedNodeEndpoints([]byte{
+		// node_endpoints
+		0x02,
+		// node_endpoints[0]
+		0x00, 0x00, 0x00, 0x02, // node_id 2
+		0x0b, 'g', 'o', 'o', 'g', 'l', 'e', '.', 'c', 'o', 'm', // host
+		0x00, 0x00, 0x01, 0x11, // port 273
+		0x00, // rack null
+		0x00, // tagged fields
+	}))
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"session_id int32 0",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 0",
+		"high_watermark int64 2",
+		"last_stable_offset int64 2",
+		"log_start_offset int64 0",
+		"[aborted_transactions]",
+		"aborted_transactions struct",
+		"producer_id int64 1000",
+		"first_offset int64 42",
+		"[aborted_transaction_tagged_fields]",
+		"preferred_read_replica int32 -1",
+		"records bytes 7",
+		"[partition_tagged_fields]",
+		"partitions struct",
+		"partition_index int32 1",
+		"error_code int16 6",
+		"high_watermark int64 -1",
+		"last_stable_offset int64 -1",
+		"log_start_offset int64 -1",
+		"aborted_transactions nil",
+		"preferred_read_replica int32 -1",
+		"records bytes 0",
+		"[partition_tagged_fields]",
+		"partition_tagged_fields tag 1 value 0x000000020000000000",
+		"[topic_tagged_fields]",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x02000000020b676f6f676c652e636f6d000001110000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string google.com",
+		"port int32 273",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"session_id int32 0",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 0",
+		"high_watermark int64 2",
+		"last_stable_offset int64 2",
+		"log_start_offset int64 0",
+		"[aborted_transactions]",
+		"aborted_transactions struct",
+		"producer_id int64 1000",
+		"first_offset int64 42",
+		"[aborted_transaction_tagged_fields]",
+		"preferred_read_replica int32 -1",
+		"records bytes 7",
+		"[partition_tagged_fields]",
+		"partitions struct",
+		"partition_index int32 1",
+		"error_code int16 6",
+		"high_watermark int64 -1",
+		"last_stable_offset int64 -1",
+		"log_start_offset int64 -1",
+		"aborted_transactions nil",
+		"preferred_read_replica int32 -1",
+		"records bytes 0",
+		"[partition_tagged_fields]",
+		"partition_tagged_fields tag 1 value 0x000000020000000000",
+		"[topic_tagged_fields]",
+		"[response_tagged_fields]",
+		"response_tagged_fields tag 0 value 0x0200000002086d79686f737432000084d20000",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string myhost2",
+		"port int32 34002",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{16, 17, 18} {
+		testNodeEndpointsResponse(t, apiKeyFetch, apiVersion, payload, expectedInput, expectedModified)
+	}
+}
+
+func TestDescribeClusterResponseV0(t *testing.T) {
+	payload := []byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00,                // error_message null
+		0x04, 'f', 'o', 'o', // cluster_id
+		0x00, 0x00, 0x00, 0x01, // controller_id 1
+		// brokers
+		0x03,
+		// brokers[0]
+		0x00, 0x00, 0x00, 0x01, // node_id 1
+		0x0a, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', // host
+		0x00, 0x00, 0x00, 0x33, // port 51
+		0x00, // rack null
+		0x00, // tagged fields
+		// brokers[1]
+		0x00, 0x00, 0x00, 0x02, // node_id 2
+		0x0b, 'g', 'o', 'o', 'g', 'l', 'e', '.', 'c', 'o', 'm', // host
+		0x00, 0x00, 0x01, 0x11, // port 273
+		0x04, 'f', 'o', 'o', // rack
+		0x00,                   // tagged fields
+		0x80, 0x00, 0x00, 0x00, // cluster_authorized_operations -2147483648
+		0x00, // tagged fields
+	}
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string google.com",
+		"port int32 273",
+		"rack *string foo",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string myhost2",
+		"port int32 34002",
+		"rack *string foo",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	testBrokersResponse(t, apiKeyDescribeCluster, 0, describeClusterResponseSchemaVersions[0], payload, expectedInput, expectedModified)
+}
+
+func TestDescribeClusterResponseV1(t *testing.T) {
+	payload := []byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00,                // error_message null
+		0x01,                // endpoint_type 1, brokers
+		0x04, 'f', 'o', 'o', // cluster_id
+		0x00, 0x00, 0x00, 0x01, // controller_id 1
+		// brokers
+		0x03,
+		// brokers[0]
+		0x00, 0x00, 0x00, 0x01, // node_id 1
+		0x0a, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', // host
+		0x00, 0x00, 0x00, 0x33, // port 51
+		0x00, // rack null
+		0x00, // tagged fields
+		// brokers[1]
+		0x00, 0x00, 0x00, 0x02, // node_id 2
+		0x0b, 'g', 'o', 'o', 'g', 'l', 'e', '.', 'c', 'o', 'm', // host
+		0x00, 0x00, 0x01, 0x11, // port 273
+		0x04, 'f', 'o', 'o', // rack
+		0x00,                   // tagged fields
+		0x80, 0x00, 0x00, 0x00, // cluster_authorized_operations -2147483648
+		0x00, // tagged fields
+	}
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"endpoint_type int8 1",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string google.com",
+		"port int32 273",
+		"rack *string foo",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"endpoint_type int8 1",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string myhost2",
+		"port int32 34002",
+		"rack *string foo",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	testBrokersResponse(t, apiKeyDescribeCluster, 1, describeClusterResponseSchemaVersions[1], payload, expectedInput, expectedModified)
+}
+
+// version 2 adds is_fenced to each broker
+func TestDescribeClusterResponseV2(t *testing.T) {
+	payload := []byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00,                // error_message null
+		0x01,                // endpoint_type 1, brokers
+		0x04, 'f', 'o', 'o', // cluster_id
+		0x00, 0x00, 0x00, 0x01, // controller_id 1
+		// brokers
+		0x03,
+		// brokers[0]
+		0x00, 0x00, 0x00, 0x01, // node_id 1
+		0x0a, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', // host
+		0x00, 0x00, 0x00, 0x33, // port 51
+		0x00, // rack null
+		0x00, // is_fenced false
+		0x00, // tagged fields
+		// brokers[1]
+		0x00, 0x00, 0x00, 0x02, // node_id 2
+		0x0b, 'g', 'o', 'o', 'g', 'l', 'e', '.', 'c', 'o', 'm', // host
+		0x00, 0x00, 0x01, 0x11, // port 273
+		0x04, 'f', 'o', 'o', // rack
+		0x01,                   // is_fenced true
+		0x00,                   // tagged fields
+		0x80, 0x00, 0x00, 0x00, // cluster_authorized_operations -2147483648
+		0x00, // tagged fields
+	}
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"endpoint_type int8 1",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"is_fenced bool false",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string google.com",
+		"port int32 273",
+		"rack *string foo",
+		"is_fenced bool true",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"endpoint_type int8 1",
+		"cluster_id string foo",
+		"controller_id int32 1",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"is_fenced bool false",
+		"[broker_tagged_fields]",
+		"brokers struct",
+		"node_id int32 2",
+		"host string myhost2",
+		"port int32 34002",
+		"rack *string foo",
+		"is_fenced bool true",
+		"[broker_tagged_fields]",
+		"cluster_authorized_operations int32 -2147483648",
+		"[response_tagged_fields]",
+	}
+	testBrokersResponse(t, apiKeyDescribeCluster, 2, describeClusterResponseSchemaVersions[2], payload, expectedInput, expectedModified)
+}
+
+// ShareFetch has the same layout in versions 1 and 2, NodeEndpoints is a regular field
+// ShareFetch has the same layout in versions 1 and 2, NodeEndpoints is a regular field.
+// Version 0 has no acquisition_lock_timeout_ms.
+func TestShareFetchResponse(t *testing.T) {
+	head := []byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00, // error_message null
+	}
+	lockTimeout := []byte{0x00, 0x00, 0x75, 0x30} // acquisition_lock_timeout_ms 30000
+	responses := concat([]byte{
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partitions
+		0x03,
+		// partitions[0]
+		0x00, 0x00, 0x00, 0x00, // partition_index 0
+		0x00, 0x00, // error_code 0
+		0x00,       // error_message null
+		0x00, 0x00, // acknowledge_error_code 0
+		0x00, // acknowledge_error_message null
+		// current_leader
+		0x00, 0x00, 0x00, 0x00, // leader_id 0
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00,                                    // tagged fields
+		0x08, 'r', 'e', 'c', 'o', 'r', 'd', 's', // records
+		// acquired_records
+		0x02,
+		// acquired_records[0]
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // first_offset 1
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // last_offset 2
+		0x00, 0x01, // delivery_count 1
+		0x00, // tagged fields
+		0x00, // partition tagged fields
+		// partitions[1]
+		0x00, 0x00, 0x00, 0x01, // partition_index 1
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0x00,       // error_message null
+		0x00, 0x00, // acknowledge_error_code 0
+		0x00, // acknowledge_error_message null
+		// current_leader
+		0x00, 0x00, 0x00, 0x01, // leader_id 1
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // tagged fields
+		0x00, // records null
+		0x01, // acquired_records empty
+		0x00, // partition tagged fields
+		// topic tagged fields
+		0x00,
+	}, nodeEndpointsLocalhost, []byte{
+		// response tagged fields
+		0x00,
+	})
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acquisition_lock_timeout_ms int32 30000",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acknowledge_error_code int16 0",
+		"acknowledge_error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 0",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"records bytes 7",
+		"[acquired_records]",
+		"acquired_records struct",
+		"first_offset int64 1",
+		"last_offset int64 2",
+		"delivery_count int16 1",
+		"[acquired_records_tagged_fields]",
+		"[partition_tagged_fields]",
+		"partitions struct",
+		"partition_index int32 1",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"acknowledge_error_code int16 0",
+		"acknowledge_error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"records bytes 0",
+		"[acquired_records]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acquisition_lock_timeout_ms int32 30000",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acknowledge_error_code int16 0",
+		"acknowledge_error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 0",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"records bytes 7",
+		"[acquired_records]",
+		"acquired_records struct",
+		"first_offset int64 1",
+		"last_offset int64 2",
+		"delivery_count int16 1",
+		"[acquired_records_tagged_fields]",
+		"[partition_tagged_fields]",
+		"partitions struct",
+		"partition_index int32 1",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"acknowledge_error_code int16 0",
+		"acknowledge_error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"records bytes 0",
+		"[acquired_records]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{1, 2} {
+		payload := concat(head, lockTimeout, responses)
+		testBrokersResponse(t, apiKeyShareFetch, apiVersion, shareFetchResponseSchemaVersions[apiVersion], payload, expectedInput, expectedModified)
+	}
+
+	withoutLockTimeout := func(expected []string) []string {
+		var res []string
+		for _, v := range expected {
+			if !strings.HasPrefix(v, "acquisition_lock_timeout_ms") {
+				res = append(res, v)
+			}
+		}
+		return res
+	}
+	testBrokersResponse(t, apiKeyShareFetch, 0, shareFetchResponseSchemaVersions[0], concat(head, responses), withoutLockTimeout(expectedInput), withoutLockTimeout(expectedModified))
+}
+
+// version 0 has the same layout as version 1
+func TestShareAcknowledgeResponseV1(t *testing.T) {
+	payload := concat([]byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00, // error_message null
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partitions
+		0x02,
+		// partitions[0]
+		0x00, 0x00, 0x00, 0x00, // partition_index 0
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0x00, // error_message null
+		// current_leader
+		0x00, 0x00, 0x00, 0x01, // leader_id 1
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // tagged fields
+		0x00, // partition tagged fields
+		// topic tagged fields
+		0x00,
+	}, nodeEndpointsLocalhost, []byte{
+		// response tagged fields
+		0x00,
+	})
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	for _, apiVersion := range []int16{0, 1} {
+		testBrokersResponse(t, apiKeyShareAcknowledge, apiVersion, shareAcknowledgeResponseSchemaVersions[apiVersion], payload, expectedInput, expectedModified)
+	}
+}
+
+// version 2 adds acquisition_lock_timeout_ms
+func TestShareAcknowledgeResponseV2(t *testing.T) {
+	payload := concat([]byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x00, // error_code 0
+		0x00,                   // error_message null
+		0x00, 0x00, 0x75, 0x30, // acquisition_lock_timeout_ms 30000
+		// responses
+		0x02,
+		// responses[0]
+		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, // topic_id
+		// partitions
+		0x02,
+		// partitions[0]
+		0x00, 0x00, 0x00, 0x00, // partition_index 0
+		0x00, 0x06, // error_code 6, NOT_LEADER_OR_FOLLOWER
+		0x00, // error_message null
+		// current_leader
+		0x00, 0x00, 0x00, 0x01, // leader_id 1
+		0x00, 0x00, 0x00, 0x00, // leader_epoch 0
+		0x00, // tagged fields
+		0x00, // partition tagged fields
+		// topic tagged fields
+		0x00,
+	}, nodeEndpointsLocalhost, []byte{
+		// response tagged fields
+		0x00,
+	})
+
+	expectedInput := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acquisition_lock_timeout_ms int32 30000",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string localhost",
+		"port int32 51",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	expectedModified := []string{
+		"throttle_time_ms int32 0",
+		"error_code int16 0",
+		"error_message *string <nil>",
+		"acquisition_lock_timeout_ms int32 30000",
+		"[responses]",
+		"responses struct",
+		"topic_id uuid 01020304-0506-0708-090a-0b0c0d0e0f10",
+		"[partitions]",
+		"partitions struct",
+		"partition_index int32 0",
+		"error_code int16 6",
+		"error_message *string <nil>",
+		"current_leader struct",
+		"leader_id int32 1",
+		"leader_epoch int32 0",
+		"[current_leader_tagged_fields]",
+		"[partition_tagged_fields]",
+		"[topic_tagged_fields]",
+		"[brokers]",
+		"brokers struct",
+		"node_id int32 1",
+		"host string myhost1",
+		"port int32 34001",
+		"rack *string <nil>",
+		"[node_endpoint_tagged_fields]",
+		"[response_tagged_fields]",
+	}
+	testBrokersResponse(t, apiKeyShareAcknowledge, 2, shareAcknowledgeResponseSchemaVersions[2], payload, expectedInput, expectedModified)
+}
+
+// responses with an empty NodeEndpoints are returned unchanged
+func TestShareResponsesWithoutNodeEndpoints(t *testing.T) {
+	head := []byte{
+		0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		0x00, 0x03, // error_code 3, UNKNOWN_TOPIC_OR_PARTITION
+		0x04, 'f', 'o', 'o', // error_message
+	}
+	lockTimeout := []byte{0x00, 0x00, 0x75, 0x30} // acquisition_lock_timeout_ms 30000
+	tail := []byte{
+		0x01, // responses empty
+		0x01, // node_endpoints empty
+		0x00, // tagged fields
+	}
+	tt := []struct {
+		apiKey     int16
+		apiVersion int16
+		payload    []byte
+	}{
+		{apiKey: apiKeyShareFetch, apiVersion: 0, payload: concat(head, tail)},
+		{apiKey: apiKeyShareFetch, apiVersion: 1, payload: concat(head, lockTimeout, tail)},
+		{apiKey: apiKeyShareFetch, apiVersion: 2, payload: concat(head, lockTimeout, tail)},
+		{apiKey: apiKeyShareAcknowledge, apiVersion: 0, payload: concat(head, tail)},
+		{apiKey: apiKeyShareAcknowledge, apiVersion: 1, payload: concat(head, tail)},
+		{apiKey: apiKeyShareAcknowledge, apiVersion: 2, payload: concat(head, lockTimeout, tail)},
+	}
+	for _, tc := range tt {
+		modifier, err := GetResponseModifier(tc.apiKey, tc.apiVersion, testResponseModifier)
+		assert.Nil(t, err)
+		resp, err := modifier.Apply(tc.payload)
+		assert.Nil(t, err)
+		assert.Equal(t, tc.payload, resp)
+	}
+}
+
+func TestResponseModifierVersions(t *testing.T) {
+	tt := []struct {
+		apiKey   int16
+		versions []int16
+		modified bool
+	}{
+		{apiKey: apiKeyProduce, versions: []int16{0, 9, 14}, modified: false},
+		{apiKey: apiKeyProduce, versions: []int16{10, 11, 12, 13}, modified: true},
+		{apiKey: apiKeyFetch, versions: []int16{0, 15, 19}, modified: false},
+		{apiKey: apiKeyFetch, versions: []int16{16, 17, 18}, modified: true},
+		{apiKey: apiKeyDescribeCluster, versions: []int16{0, 1, 2}, modified: true},
+		{apiKey: apiKeyDescribeCluster, versions: []int16{3}, modified: false},
+		{apiKey: apiKeyShareFetch, versions: []int16{3}, modified: false},
+		{apiKey: apiKeyShareFetch, versions: []int16{0, 1, 2}, modified: true},
+		{apiKey: apiKeyShareAcknowledge, versions: []int16{3}, modified: false},
+		{apiKey: apiKeyShareAcknowledge, versions: []int16{0, 1, 2}, modified: true},
+	}
+	for _, tc := range tt {
+		for _, apiVersion := range tc.versions {
+			modifier, err := GetResponseModifier(tc.apiKey, apiVersion, testResponseModifier2)
+			assert.Nil(t, err)
+			assert.Equal(t, tc.modified, modifier != nil, "apiKey %d apiVersion %d", tc.apiKey, apiVersion)
+		}
+	}
+}
+
+// record_errors, aborted transactions, large records and unknown tagged fields must survive the rewrite
+func TestNodeEndpointsRewriteKeepsOtherFields(t *testing.T) {
+	str := "invalid record"
+	records := make([]byte, 100000)
+	records[len(records)-1] = 0xAB
+	unknown := rawTaggedField{tag: 5, data: []byte{0x01, 0x02}}
+	noTags := []rawTaggedField{}
+
+	newStruct := func(s Schema, values ...interface{}) *Struct {
+		return &Struct{Schema: s, Values: values}
+	}
+	elementSchema := func(s Schema, name string) Schema {
+		return s.GetFieldsByName()[name].def.GetSchema()
+	}
+	nodeEndpoints := func(host string, port int32) []byte {
+		endpoint := newStruct(elementSchema(nodeEndpointsSchema, brokersKeyName), int32(1), host, port, &str, noTags)
+		buf, err := EncodeSchema(newStruct(nodeEndpointsSchema, []interface{}{endpoint}), nodeEndpointsSchema)
+		assert.Nil(t, err)
+		return buf
+	}
+
+	produceTopic := elementSchema(produceResponseSchemaVersions[10], "responses")
+	producePartition := elementSchema(produceTopic, "partition_responses")
+	recordError := newStruct(elementSchema(producePartition, "record_errors"), int32(3), &str, noTags)
+	produce := func(endpoints []byte) *Struct {
+		partition := newStruct(producePartition, int32(0), int16(87), int64(-1), int64(-1), int64(0), []interface{}{recordError}, &str, noTags)
+		topic := newStruct(produceTopic, "t1", []interface{}{partition}, noTags)
+		return newStruct(produceResponseSchemaVersions[10], []interface{}{topic}, int32(10), []rawTaggedField{{tag: nodeEndpointsTag, data: endpoints}, unknown})
+	}
+
+	fetchTopic := elementSchema(fetchResponseSchemaVersions[16], "responses")
+	fetchPartition := elementSchema(fetchTopic, "partitions")
+	abortedTransaction := newStruct(elementSchema(fetchPartition, "aborted_transactions"), int64(1000), int64(42), noTags)
+	fetch := func(endpoints []byte) *Struct {
+		partition := newStruct(fetchPartition, int32(0), int16(0), int64(2), int64(2), int64(0), []interface{}{abortedTransaction}, int32(-1), records, noTags)
+		nullRecords := newStruct(fetchPartition, int32(1), int16(6), int64(-1), int64(-1), int64(-1), []interface{}{}, int32(-1), []byte(nil), noTags)
+		topic := newStruct(fetchTopic, uuid.UUID{1}, []interface{}{partition, nullRecords}, noTags)
+		return newStruct(fetchResponseSchemaVersions[16], int32(0), int16(0), int32(7), []interface{}{topic}, []rawTaggedField{{tag: nodeEndpointsTag, data: endpoints}, unknown})
+	}
+
+	tt := []struct {
+		apiKey     int16
+		apiVersion int16
+		schema     Schema
+		response   func(endpoints []byte) *Struct
+	}{
+		{apiKey: apiKeyProduce, apiVersion: 10, schema: produceResponseSchemaVersions[10], response: produce},
+		{apiKey: apiKeyFetch, apiVersion: 16, schema: fetchResponseSchemaVersions[16], response: fetch},
+	}
+	for _, tc := range tt {
+		input, err := EncodeSchema(tc.response(nodeEndpoints("localhost", 51)), tc.schema)
+		assert.Nil(t, err)
+		expected, err := EncodeSchema(tc.response(nodeEndpoints("myhost1", 34001)), tc.schema)
+		assert.Nil(t, err)
+
+		modifier, err := GetResponseModifier(tc.apiKey, tc.apiVersion, testResponseModifier)
+		assert.Nil(t, err)
+		resp, err := modifier.Apply(input)
+		assert.Nil(t, err)
+		assert.Equal(t, expected, resp)
+	}
+}
+
+func TestNodeEndpointsRewriteErrors(t *testing.T) {
+	a := assert.New(t)
+	modifier, err := GetResponseModifier(apiKeyProduce, 10, testResponseModifier)
+	a.Nil(err)
+
+	tt := []struct {
+		name string
+		resp []byte
+	}{
+		{name: "truncated response", resp: []byte{
+			0x01,             // responses empty
+			0x00, 0x00, 0x00, // throttle_time_ms cut short
+		}},
+		{name: "truncated node endpoints", resp: []byte{
+			0x01,                   // responses empty
+			0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+			0x01,       // 1 tagged field
+			0x00, 0x02, // tag 0, size 2
+			0x02, 0x00, // node_endpoints with 1 broker, cut short
+		}},
+		{name: "address mapping failure", resp: concat([]byte{
+			0x01,                   // responses empty
+			0x00, 0x00, 0x00, 0x00, // throttle_time_ms 0
+		}, taggedNodeEndpoints([]byte{
+			// node_endpoints
+			0x02,
+			// node_endpoints[0]
+			0x00, 0x00, 0x00, 0x01, // node_id 1
+			0x04, 'f', 'o', 'o', // host
+			0x00, 0x00, 0x00, 0x33, // port 51, foo:51 is unknown to the address mapper
+			0x00, // rack null
+			0x00, // tagged fields
+		}))},
+	}
+	for _, tc := range tt {
+		_, err = modifier.Apply(tc.resp)
+		a.NotNil(err, tc.name)
+	}
+}
+
 type decodeCheck struct {
 	attrValues []string
 }
@@ -3162,10 +4468,18 @@ func (t *decodeCheck) value(s *Struct, arg interface{}, sindex int) error {
 	switch v := arg.(type) {
 	case bool:
 		t.append(name, "bool", v)
+	case nil:
+		t.append(name, "nil")
+	case int8:
+		t.append(name, "int8", v)
 	case int16:
 		t.append(name, "int16", v)
 	case int32:
 		t.append(name, "int32", v)
+	case int64:
+		t.append(name, "int64", v)
+	case []byte:
+		t.append(name, "bytes", len(v))
 	case string:
 		t.append(name, "string", v)
 	case *string:
