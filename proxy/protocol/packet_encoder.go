@@ -24,6 +24,7 @@ type packetEncoder interface {
 	putInt64Array(in []int64) error
 
 	putVarintBytes(in []byte) error
+	putRawBytes(in []byte) error
 
 	putCompactBytes(in []byte) error
 	putCompactString(in string) error

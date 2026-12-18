@@ -8,8 +8,11 @@ The Kafka Proxy is based on idea of [Cloud SQL Proxy](https://github.com/GoogleC
 It allows a service to connect to Kafka brokers without having to deal with SASL/PLAIN authentication and SSL certificates.  
 
 It works by opening tcp sockets on the local machine and proxying connections to the associated Kafka brokers
-when the sockets are used. The host and port in [Metadata](http://kafka.apache.org/protocol.html#The_Messages_Metadata)
-and [FindCoordinator](http://kafka.apache.org/protocol.html#The_Messages_FindCoordinator)
+when the sockets are used. The host and port in [Metadata](https://kafka.apache.org/37/design/protocol/#The_Messages_Metadata),
+[FindCoordinator](https://kafka.apache.org/37/design/protocol/#The_Messages_FindCoordinator),
+[DescribeCluster](https://kafka.apache.org/37/design/protocol/#The_Messages_DescribeCluster),
+[Produce](https://kafka.apache.org/37/design/protocol/#The_Messages_Produce), [Fetch](https://kafka.apache.org/37/design/protocol/#The_Messages_Fetch),
+[ShareFetch](https://kafka.apache.org/44/design/protocol/#The_Messages_ShareFetch) and [ShareAcknowledge](https://kafka.apache.org/44/design/protocol/#The_Messages_ShareAcknowledge)
 responses received from the brokers are replaced by local counterparts.
 For discovered brokers (not configured as the boostrap servers), local listeners are started on random ports.
 The dynamic local listeners feature can be disabled and an additional list of external server mappings can be provided.
@@ -42,6 +45,7 @@ As not every Kafka release adds new messages/versions which are relevant to the 
 | 0.3.11              | to 3.7.0      |
 | 0.3.12              | to 3.9.0      |
 | 0.4.2               | to 4.0.0      |
+| 0.4.x               | to 4.4.0      |
 
 ### Install binary release
 
